@@ -365,8 +365,39 @@ final class WindowMotionInjection {
         return true;
     }
 
-    static boolean injectNativeWindowMotion(PerDisplayInputRouter self, WindowSession ws, MotionEvent event, int viewW, int viewH, int cropTop) {
-        if (ws == null || !ws.isLive() || viewW <= 1 || viewH <= 1 || !self.isValidNativeWindowMotion(event)) return false;
+    private static MotionEvent withLocalRawCoords(MotionEvent e) {
+        int n = e.getPointerCount();
+        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[n];
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[n];
+        for (int i = 0; i < n; i++) {
+            props[i] = new MotionEvent.PointerProperties();
+            coords[i] = new MotionEvent.PointerCoords();
+            e.getPointerProperties(i, props[i]);
+            e.getPointerCoords(i, coords[i]);
+        }
+        MotionEvent copy = MotionEvent.obtain(e.getDownTime(), e.getEventTime(), e.getAction(), n, props, coords,
+                e.getMetaState(), e.getButtonState(), e.getXPrecision(), e.getYPrecision(), e.getDeviceId(),
+                e.getEdgeFlags(), e.getSource(), e.getFlags());
+        if (e.getActionButton() != 0) {
+            try {
+                MotionEvent.class.getMethod("setActionButton", int.class).invoke(copy, e.getActionButton());
+            } catch (ReflectiveOperationException ignored) {
+                return e; // Keep the original rather than lose a mouse button edge.
+            }
+        }
+        return copy;
+    }
+
+    static boolean injectNativeWindowMotion(PerDisplayInputRouter self, WindowSession ws, MotionEvent incoming, int viewW, int viewH, int cropTop) {
+        if (ws == null || !ws.isLive() || viewW <= 1 || viewH <= 1 || !self.isValidNativeWindowMotion(incoming)) return false;
+        if (ws.contentWidth <= 1 || ws.contentHeight <= 1) return false;
+        android.graphics.Matrix matrix = new android.graphics.Matrix();
+        matrix.setScale((float) ws.contentWidth / viewW, (float) (ws.contentHeight
+                - io.github.lengsukq.opaldesk.input.RectInputMatrix.validTopCrop(cropTop, ws.contentHeight)) / viewH);
+        matrix.postTranslate(0f, io.github.lengsukq.opaldesk.input.RectInputMatrix.validTopCrop(cropTop, ws.contentHeight));
+        incoming.transform(matrix);
+        // Rebuild so raw coordinates equal window coordinates (no leftover phone-screen offset).
+        final MotionEvent event = withLocalRawCoords(incoming);
         final int action = event.getActionMasked();
         final boolean mouse = event.isFromSource(InputDevice.SOURCE_MOUSE);
         final boolean down = action == MotionEvent.ACTION_DOWN;
@@ -376,11 +407,6 @@ final class WindowMotionInjection {
         final int display = ws.displayId, width = ws.contentWidth, height = ws.contentHeight;
         final String unique = ws.vdUniqueId;
         if (width <= 1 || height <= 1) return false;
-        int crop = io.github.lengsukq.opaldesk.input.RectInputMatrix.validTopCrop(cropTop, height);
-        android.graphics.Matrix matrix = new android.graphics.Matrix();
-        matrix.setScale((float) width / viewW, (float) (height - crop) / viewH);
-        matrix.postTranslate(0f, crop);
-        event.transform(matrix);
         // Do not clamp continuing contacts: the native app must see a drag outside its bounds.
         boolean accepted;
         boolean tap = false;
